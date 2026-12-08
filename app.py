@@ -40,6 +40,34 @@ MAX_PHONEMES = 500
 voices_env = os.getenv("ENABLED_VOICES", "sveta")
 enabled_voices = [v.strip().lower() for v in voices_env.split(",") if v.strip()]
 
+# Голос и чекпоинт не всегда связаны один-к-одному: у части голосов может быть
+# собственный чекпоинт. Голоса, отсутствующие в VOICE_CHECKPOINTS, используют
+# DEFAULT_CHECKPOINT.
+DEFAULT_CHECKPOINT = "kokoro-ru-v2-base.pth"
+VOICE_CHECKPOINTS = {
+    "dima": "kokoro-ru-v2-dima.pth",
+}
+
+
+def checkpoint_for(voice: str) -> str:
+    return VOICE_CHECKPOINTS.get(voice, DEFAULT_CHECKPOINT)
+
+
+def fetch_cached(repo: str, filename: str) -> str:
+    """
+    Возвращает локальный путь к файлу, докачивая его при отсутствии.
+
+    Кэш определяется HF_HOME; в контейнере он монтируется как volume, поэтому
+    скачанное переживает перезапуск контейнера. Если сеть недоступна, но файл
+    уже в кэше, он читается офлайн.
+    """
+    try:
+        return hf_hub_download(repo, filename)
+    except Exception as net_err:
+        logger.warning(f"Сеть/HF недоступны для {filename} ({net_err}); пробую локальный кэш")
+        return hf_hub_download(repo, filename, local_files_only=True)
+
+
 # Глобальное состояние загрузки
 state = {
     "loading": True,
@@ -52,33 +80,52 @@ state = {
 
 # Глобальные переменные, которые заполнит фоновый поток
 g2p = None
-model_base = None
 voice_packs = {}
+models = {}  # checkpoint_filename -> KModel
 
 
 def load_models():
     """Фоновая загрузка моделей. Не блокирует старт HTTP-сервера."""
-    global g2p, model_base, voice_packs
+    global g2p, models, voice_packs
     try:
         state["stage"] = "g2p"
         logger.info("Загрузка G2P...")
         g2p = RuG2P()
 
         state["stage"] = "base_model"
-        logger.info("Загрузка базовой модели...")
-        model_base = KModel(
-            repo_id=REPO,
-            model=hf_hub_download(REPO, "kokoro-ru-v2-base.pth")
-        ).eval()
+        checkpoints = {checkpoint_for(v) for v in enabled_voices} or {DEFAULT_CHECKPOINT}
+        # Чекпоинты, отсутствующие локально, докачиваются в кэш HF_HOME;
+        # при смонтированном volume скачанное переживает перезапуск.
+        cache_dir = os.getenv("HF_HOME", os.getenv("HF_HUB_CACHE", "<default>"))
+        logger.info(f"HF-кэш: {cache_dir}")
+        for ckpt in sorted(checkpoints):
+            try:
+                cached = fetch_cached(REPO, ckpt)
+                logger.info(f"Чекпоинт '{ckpt}': {cached}")
+                models[ckpt] = KModel(repo_id=REPO, model=cached).eval()
+            except Exception as e:
+                # Сбой одного чекпоинта не должен блокировать остальные
+                logger.warning(f"Не удалось загрузить чекпоинт '{ckpt}': {e}")
+
+        if not models:
+            raise RuntimeError("Нет доступных чекпоинтов")
 
         state["stage"] = "voices"
         logger.info(f"Загрузка голосов: {', '.join(enabled_voices)}...")
         for voice in enabled_voices:
+            ckpt = checkpoint_for(voice)
+            if ckpt not in models:
+                logger.warning(f"Пропуск голоса '{voice}': чекпоинт '{ckpt}' не загружен")
+                continue
             try:
-                path = hf_hub_download(REPO, f"voices/{voice}.pt")
+                # Voicepack, отсутствующий локально, докачивается в тот же кэш
+                state["stage"] = f"voices:{voice}"
+                path = fetch_cached(REPO, f"voices/{voice}.pt")
+                logger.info(f"Voicepack '{voice}': {path}")
                 voice_packs[voice] = torch.load(path, map_location="cpu", weights_only=False)
             except Exception as e:
                 logger.warning(f"Не удалось загрузить голос '{voice}': {e}")
+        state["stage"] = "voices"
 
         if not voice_packs:
             raise RuntimeError("Нет доступных голосов")
@@ -208,6 +255,7 @@ async def synthesize(req: SpeechRequest):
         )
 
     pack = voice_packs[req.voice]
+    model = models[checkpoint_for(req.voice)]
     logger.info(f"Синтез: {len(req.input)} символов, голос={req.voice}")
 
     try:
@@ -225,7 +273,7 @@ async def synthesize(req: SpeechRequest):
                 logger.warning(f"Обрезка: {len(ipa)} > 510")
                 ipa = ipa[:500]
             with torch.no_grad():
-                audio = model_base(ipa, pack[len(ipa) - 1], 1.0, return_output=True).audio
+                audio = model(ipa, pack[len(ipa) - 1], 1.0, return_output=True).audio
             audio_pieces.append(audio.cpu().numpy())
         except Exception as e:
             logger.error(f"Ошибка в чанке {i+1}: {e}")

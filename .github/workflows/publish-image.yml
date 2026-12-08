@@ -12,6 +12,10 @@ permissions:
   attestations: write
   id-token: write
 
+concurrency:
+  group: publish-image
+  cancel-in-progress: true
+
 jobs:
   build-and-push:
     runs-on: ubuntu-latest
@@ -51,3 +55,11 @@ jobs:
             ${{ steps.image.outputs.name }}:${{ github.sha }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
+
+      - name: Clean up old GHCR image versions
+        uses: dataaxiom/ghcr-cleanup-action@v1
+        with:
+          keep-n-tagged: 5
+          delete-untagged: true
+          exclude-tags: latest
+          validate: true

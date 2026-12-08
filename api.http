@@ -1,0 +1,101 @@
+### Kokoro-RU TTS — примеры запросов к API
+### Работает в JetBrains HTTP Client (.http), VS Code REST Client, IntelliJ IDEA.
+### Порт 8003 — как в docker-compose из README. При локальном uvicorn замените на :8000.
+
+@host = http://localhost:8003
+
+
+### Проверка готовности (200 = можно синтезировать, 503 = модели ещё грузятся)
+GET {{host}}/health
+
+
+### Подробный статус (всегда 200, удобно для отладки)
+GET {{host}}/status
+
+
+### Синтез речи — базовый запрос (WAV)
+### Ответ сохранётся в файл рядом с этим .http файлом
+POST {{host}}/v1/audio/speech
+Content-Type: application/json
+
+{
+  "input": "Привет! Это тест русского синтеза речи.",
+  "voice": "sveta",
+  "response_format": "wav"
+}
+
+> {%
+    client.global.set("audio", response.body);
+%}
+
+
+### Синтез речи — сохранение ответа прямо в файл speech.wav
+POST {{host}}/v1/audio/speech
+Content-Type: application/json
+
+{
+  "input": "Сохраняю этот ответ в аудиофайл.",
+  "voice": "sveta",
+  "response_format": "wav"
+}
+
+>> speech.wav
+
+
+### Синтез речи — длинный текст (разбивается на чанки автоматически)
+POST {{host}}/v1/audio/speech
+Content-Type: application/json
+
+{
+  "input": "Это длинный текст. Он состоит из нескольких предложений. Сервер сам разобьёт его на части, синтезирует каждую и склеит результат в один аудиофайл. Так можно озвучивать целые абзацы и статьи.",
+  "voice": "sveta",
+  "response_format": "wav"
+}
+
+>> speech-long.wav
+
+
+### Синтез речи — формат FLAC
+POST {{host}}/v1/audio/speech
+Content-Type: application/json
+
+{
+  "input": "Пример в формате флак.",
+  "voice": "sveta",
+  "response_format": "flac"
+}
+
+>> speech.flac
+
+
+### Синтез речи — поле model (OpenAI-совместимость, значение игнорируется)
+POST {{host}}/v1/audio/speech
+Content-Type: application/json
+
+{
+  "model": "kokoro",
+  "input": "Поле model принимается для совместимости с OpenAI API.",
+  "voice": "sveta",
+  "response_format": "wav"
+}
+
+>> speech-openai-compat.wav
+
+
+### Эквивалент в curl (если .http не нужен):
+### curl -X POST http://localhost:8003/v1/audio/speech ^
+###      -H "Content-Type: application/json" ^
+###      -d "{\"input\":\"Привет!\",\"voice\":\"sveta\",\"response_format\":\"wav\"}" ^
+###      --output speech.wav
+
+
+### Ожидаемая ошибка 400 — голос не найден
+### В detail будет список доступных голосов (зависит от ENABLED_VOICES)
+POST {{host}}/v1/audio/speech
+Content-Type: application/json
+
+{
+  "input": "Этот голос не существует.",
+  "voice": "non-existent-voice",
+  "response_format": "wav"
+}
