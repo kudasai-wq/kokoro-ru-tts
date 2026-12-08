@@ -1,0 +1,40 @@
+# Kokoro-RU TTS — готовый образ из GHCR.
+#
+# Быстрый старт:
+#   docker compose up -d
+#
+# Рабочий набор голосов задаётся ENABLED_VOICES в рантайме; в образ попадает
+# только подмножество, остальные голоса докачиваются в volume кэша HF.
+#   ENABLED_VOICES=<голос1>,<голос2> docker compose up -d
+
+services:
+  kokoro-ru-tts:
+    image: ghcr.io/xardbaiz/kokoro-ru-tts:latest
+    container_name: kokoro-ru-tts
+    pull_policy: always
+    ports:
+      - "8003:8000"
+    environment:
+      ENABLED_VOICES: ${ENABLED_VOICES:-sveta}
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+      # Необязательно: токен HF для докачки голосов в рантайме.
+      # Без него запросы анонимные — возможен rate-limit.
+      HF_TOKEN: ${HF_TOKEN:-}
+    restart: unless-stopped
+    volumes:
+      # ОБЯЗАТЕЛЕН: кэш HF_HOME. Сюда попадают голоса, докачанные в рантайме;
+      # без volume они будут заново скачиваться при каждом рестарте.
+      - kokoro-cache:/root/.cache
+    healthcheck:
+      test: [ "CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health')" ]
+      interval: 30s
+      timeout: 10s
+      retries: 20
+      # /health отдаёт 503, пока модели грузятся, включая докачку голосов.
+      # Запас больше дефолтного, чтобы первый старт не уходил в unhealthy.
+      start_period: 300s
+
+volumes:
+  kokoro-cache:
+    driver: local
+    name: kokoro-cache

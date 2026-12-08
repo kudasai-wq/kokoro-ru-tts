@@ -4,12 +4,13 @@ FROM python:3.10-slim
 
 ARG KOKORO_REPO="zaakirio/kokoro-ru"
 ARG RUACCENT_REPO="ruaccent/accentuator"
-ARG ENABLED_VOICES="sveta"
 
 WORKDIR /app
 
+# `ENABLED_VOICES` намеренно НЕ baked-in аргументом сборки: в образ кладутся
+# все чекпоинты и voicepack'и, а рабочий набор голосов задаётся в рантайме
+# (docker run -e / compose environment / .env).
 ENV PYTHONUNBUFFERED=1 \
-    ENABLED_VOICES=${ENABLED_VOICES} \
     LOG_LEVEL=INFO \
     HF_HOME=/root/.cache/huggingface \
     KOKORO_REPO=${KOKORO_REPO} \
@@ -30,7 +31,8 @@ RUN --mount=type=cache,target=/root/.cache/pip \
 COPY prepare.py .
 
 # 🔑 Секрет опционален: если передан --secret — попадёт в /run/secrets/hf_token
-#    Если не передан — prepare.py сделает анонимные запросы
+#    Если не передан — prepare.py сделает анонимные запросы.
+#    ENABLED_VOICES не передаётся: шаг качает весь набор голосов.
 RUN --mount=type=secret,id=hf_token \
     python prepare.py
 

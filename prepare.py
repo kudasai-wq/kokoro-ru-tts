@@ -29,9 +29,21 @@ if os.path.exists(token_file):
 else:
     logger.info("HF_TOKEN: не задан, анонимные запросы (возможен rate-limit)")
 
-voices_env = os.getenv("ENABLED_VOICES", "sveta")
-enabled_voices = [v.strip().lower() for v in voices_env.split(",") if v.strip()]
-logger.info(f"Предзагрузка голосов: {', '.join(enabled_voices)}")
+# Голос и чекпоинт связаны не всегда один-к-одному: часть голосов имеет
+# собственный чекпоинт, остальные используют DEFAULT_CHECKPOINT.
+DEFAULT_CHECKPOINT = "kokoro-ru-v2-base.pth"
+VOICE_CHECKPOINTS = {
+    "dima": "kokoro-ru-v2-dima.pth",
+}
+
+# Сборка не читает ENABLED_VOICES: в образ попадает только базовый набор
+# (CACHED_CHECKPOINTS + CACHED_VOICES), поэтому размер образа фиксирован.
+# Всё остальное докачивается в рантайме в кэш HF_HOME, смонтированный как
+# volume, и сохраняется между перезапусками.
+CACHED_CHECKPOINTS = {DEFAULT_CHECKPOINT}
+CACHED_VOICES = ["sveta"]
+logger.info(f"Голоса, запекаемые в образ: {', '.join(CACHED_VOICES)}")
+logger.info("Остальные голоса будут докачаны в рантайме при первом использовании")
 
 
 def dl_hf(repo: str, filename: str):
@@ -66,12 +78,13 @@ try:
     logger.info(f"Скачивание моделей ruaccent в {ruaccent_dir}")
     dl_snapshot(RUACCENT_REPO, local_dir=ruaccent_dir)
 
-    # 5. Базовая модель Kokoro
-    logger.info("Скачивание базовой модели Kokoro...")
-    dl_hf(REPO, "kokoro-ru-v2-base.pth")
+    # 5. Чекпоинты базового набора; остальные докачиваются в рантайме
+    for ckpt in sorted(CACHED_CHECKPOINTS):
+        logger.info(f"Скачивание чекпоинта: {ckpt}")
+        dl_hf(REPO, ckpt)
 
-    # 6. Все голоса из ENABLED_VOICES
-    for voice in enabled_voices:
+    # 6. Голоса базового набора; остальные подгружаются по требованию (app.py)
+    for voice in CACHED_VOICES:
         logger.info(f"Скачивание голоса: {voice}.pt")
         dl_hf(REPO, f"voices/{voice}.pt")
 
